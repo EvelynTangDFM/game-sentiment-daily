@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+output/
+data/custom_prompt.txt
+.DS_Store
+*.egg-info/

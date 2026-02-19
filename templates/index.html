@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>游戏舆情日报生成器</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <h1>游戏舆情日报生成器</h1>
+
+  <section class="section">
+    <h2>一、数据上传</h2>
+    <p style="color: var(--muted); font-size: 0.875rem; margin-bottom: 1rem;">
+      上传已打标的 CSV：posts.csv（post_id, content, publish_time）、tags.csv（post_id, L1_category, L2_category, L3_category, sentiment）
+    </p>
+    <div class="upload-row">
+      <label>
+        posts.csv
+        <input type="file" id="postsFile" accept=".csv">
+      </label>
+      <label>
+        tags.csv
+        <input type="file" id="tagsFile" accept=".csv">
+      </label>
+      <button type="button" class="btn" id="uploadBtn">上传</button>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>二、热词表维护</h2>
+    <p style="color: var(--muted); font-size: 0.875rem; margin-bottom: 1rem;">
+      实体名、类型、关键词（逗号分隔）、生效起止时间。保存后生成报告时会使用当前列表。
+    </p>
+    <div class="add-row">
+      <input type="text" name="entity_name" placeholder="实体名">
+      <input type="text" name="type" placeholder="类型">
+      <input type="text" name="keywords" placeholder="关键词,逗号分隔">
+      <input type="date" name="start_time" placeholder="开始日期">
+      <input type="date" name="end_time" placeholder="结束日期">
+      <button type="button" class="btn btn-secondary" id="addRowBtn">添加一行</button>
+    </div>
+    <div class="hotlist-table-wrap">
+      <table class="hotlist-table">
+        <thead>
+          <tr>
+            <th>实体名</th>
+            <th>类型</th>
+            <th>关键词</th>
+            <th>开始日期</th>
+            <th>结束日期</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="hotlistBody"></tbody>
+      </table>
+    </div>
+    <button type="button" class="btn" id="saveHotlistBtn">保存热词表</button>
+  </section>
+
+  <section class="section">
+    <h2>三、System Prompt 编辑</h2>
+    <p style="color: var(--muted); font-size: 0.875rem; margin-bottom: 1rem;">
+      修改后点击保存，生成报告时会使用当前 SP；若从未保存过则使用默认 SP。
+    </p>
+    <textarea class="prompt-textarea" id="promptText" placeholder="加载中..."></textarea>
+    <button type="button" class="btn" id="savePromptBtn">保存 SP</button>
+  </section>
+
+  <section class="section">
+    <h2>四、生成报告</h2>
+    <div class="generate-row">
+      <label style="display: flex; align-items: center; gap: 0.5rem;">
+        <span style="font-size: 0.875rem; color: var(--muted);">报告日期</span>
+        <input type="date" id="reportDate">
+      </label>
+      <button type="button" class="btn" id="generateBtn">生成日报</button>
+      <a id="downloadLink" href="#" class="btn btn-secondary" style="display: none; text-decoration: none;">下载 Markdown</a>
+    </div>
+    <div class="report-preview empty" id="reportPreview">生成后将在此显示报告内容。</div>
+  </section>
+
+  <div id="toast"></div>
+
+  <script>
+    const hotlistBody = document.getElementById('hotlistBody');
+    const addRowBtn = document.getElementById('addRowBtn');
+    const addRowInputs = document.querySelectorAll('.add-row input');
+    const saveHotlistBtn = document.getElementById('saveHotlistBtn');
+    const promptText = document.getElementById('promptText');
+    const savePromptBtn = document.getElementById('savePromptBtn');
+    const reportDate = document.getElementById('reportDate');
+    const generateBtn = document.getElementById('generateBtn');
+    const reportPreview = document.getElementById('reportPreview');
+    const downloadLink = document.getElementById('downloadLink');
+    const postsFile = document.getElementById('postsFile');
+    const tagsFile = document.getElementById('tagsFile');
+    const uploadBtn = document.getElementById('uploadBtn');
+    const toastEl = document.getElementById('toast');
+
+    function setReportDateToday() {
+      const d = new Date();
+      reportDate.value = d.toISOString().slice(0, 10);
+    }
+    setReportDateToday();
+
+    function toast(msg, type = 'success') {
+      toastEl.textContent = msg;
+      toastEl.className = 'toast ' + type;
+      toastEl.style.display = 'block';
+      setTimeout(() => { toastEl.style.display = 'none'; }, 3000);
+    }
+
+    function collectHotlist() {
+      const rows = hotlistBody.querySelectorAll('tr');
+      return Array.from(rows).map(tr => {
+        const [entity_name, type, keywords, start_time, end_time] = tr.querySelectorAll('input');
+        const kw = (keywords.value || '').trim();
+        return {
+          entity_name: (entity_name.value || '').trim(),
+          type: (type.value || '').trim(),
+          keywords: kw ? kw.split(/[,，]/).map(s => s.trim()).filter(Boolean) : [],
+          start_time: start_time.value || '',
+          end_time: end_time.value || ''
+        };
+      }).filter(r => r.entity_name || r.type || r.keywords.length);
+    }
+
+    function renderHotlist(list) {
+      hotlistBody.innerHTML = list.map((item, i) => {
+        const kwStr = Array.isArray(item.keywords) ? item.keywords.join(', ') : (item.keywords || '');
+        return `<tr data-index="${i}">
+          <td><input type="text" value="${escapeHtml(item.entity_name)}"></td>
+          <td><input type="text" value="${escapeHtml(item.type)}"></td>
+          <td><input type="text" class="keywords" value="${escapeHtml(kwStr)}"></td>
+          <td><input type="date" value="${item.start_time || ''}"></td>
+          <td><input type="date" value="${item.end_time || ''}"></td>
+          <td><button type="button" class="btn btn-danger delete-row">删除</button></td>
+        </tr>`;
+      }).join('');
+      hotlistBody.querySelectorAll('.delete-row').forEach(btn => {
+        btn.addEventListener('click', () => btn.closest('tr').remove());
+      });
+    }
+
+    function escapeHtml(s) {
+      if (!s) return '';
+      const div = document.createElement('div');
+      div.textContent = s;
+      return div.innerHTML;
+    }
+
+    addRowBtn.addEventListener('click', () => {
+      const entity_name = document.querySelector('.add-row input[name="entity_name"]').value.trim();
+      const type = document.querySelector('.add-row input[name="type"]').value.trim();
+      const keywords = document.querySelector('.add-row input[name="keywords"]').value.trim();
+      const start_time = document.querySelector('.add-row input[name="start_time"]').value;
+      const end_time = document.querySelector('.add-row input[name="end_time"]').value;
+      const list = collectHotlist();
+      list.push({ entity_name, type, keywords: keywords ? keywords.split(/[,，]/).map(s => s.trim()).filter(Boolean) : [], start_time, end_time });
+      renderHotlist(list);
+      document.querySelector('.add-row input[name="entity_name"]').value = '';
+      document.querySelector('.add-row input[name="type"]').value = '';
+      document.querySelector('.add-row input[name="keywords"]').value = '';
+      document.querySelector('.add-row input[name="start_time"]').value = '';
+      document.querySelector('.add-row input[name="end_time"]').value = '';
+    });
+
+    saveHotlistBtn.addEventListener('click', async () => {
+      const list = collectHotlist();
+      const res = await fetch('/api/hotlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(list) });
+      const data = await res.json();
+      if (data.ok) toast(data.message); else toast(data.error || '保存失败', 'error');
+    });
+
+    savePromptBtn.addEventListener('click', async () => {
+      const res = await fetch('/api/prompt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: promptText.value }) });
+      const data = await res.json();
+      if (data.ok) toast(data.message); else toast(data.error || '保存失败', 'error');
+    });
+
+    uploadBtn.addEventListener('click', async () => {
+      if (!postsFile.files.length || !tagsFile.files.length) {
+        toast('请选择 posts.csv 和 tags.csv', 'error');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('posts', postsFile.files[0]);
+      fd.append('tags', tagsFile.files[0]);
+      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.ok) toast(data.message); else toast(data.error || '上传失败', 'error');
+    });
+
+    generateBtn.addEventListener('click', async () => {
+      const date = reportDate.value;
+      if (!date) { toast('请选择报告日期', 'error'); return; }
+      generateBtn.disabled = true;
+      generateBtn.innerHTML = '<span class="spinner"></span>生成中...';
+      reportPreview.textContent = '正在生成，请稍候...';
+      reportPreview.classList.remove('empty');
+      try {
+        const res = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date }) });
+        const data = await res.json();
+        if (data.ok) {
+          reportPreview.textContent = data.report;
+          reportPreview.classList.remove('empty');
+          downloadLink.href = '/api/download/' + date;
+          downloadLink.style.display = 'inline-block';
+          toast('报告已生成');
+        } else {
+          reportPreview.textContent = '生成失败：' + (data.error || '未知错误');
+          reportPreview.classList.add('empty');
+          toast(data.error || '生成失败', 'error');
+        }
+      } catch (e) {
+        reportPreview.textContent = '请求失败：' + e.message;
+        reportPreview.classList.add('empty');
+        toast('请求失败', 'error');
+      }
+      generateBtn.disabled = false;
+      generateBtn.textContent = '生成日报';
+    });
+
+    (async function loadHotlist() {
+      const res = await fetch('/api/hotlist');
+      const list = await res.json();
+      renderHotlist(Array.isArray(list) ? list : []);
+    })();
+
+    (async function loadPrompt() {
+      const res = await fetch('/api/prompt');
+      const data = await res.json();
+      promptText.value = data.content || '';
+    })();
+  </script>
+</body>
+</html>
